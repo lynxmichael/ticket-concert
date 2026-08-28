@@ -1,0 +1,401 @@
+<?php
+
+namespace App\Services;
+
+use App\Jobs\GenerateOrderTickets;
+use App\Mail\TicketMail;
+use App\Models\Event;
+use App\Models\Order;
+use App\Models\Ticket;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use SimpleSoftwareIO\QrCode\Facades\QrCode;
+use Throwable;
+
+/**
+ * Le service est découpé en DEUX temps :
+ *
+ *  1. createMissingTicketRows() — quelques millisecondes. Crée uniquement les
+ *     lignes `tickets` (code + statut). Seule partie autorisée à vivre dans la
+ *     transaction de confirmation de paiement.
+ *
+ *  2. ensureAssets() — plusieurs secondes par billet (QR + rendu dompdf). Jamais
+ *     dans une transaction : un job de file d'attente s'en charge, ou bien c'est
+ *     fait à la volée au moment du téléchargement.
+ */
+class TicketService
+{
+    protected string $defaultColor = '#F5573B';
+
+    /** Largeur utile d'une page A4 à 96 dpi, en pixels. */
+    protected const SHEET_WIDTH = 794;
+
+    /*
+    |--------------------------------------------------------------------------
+    | Cycle de vie des billets
+    |--------------------------------------------------------------------------
+    */
+
+    /**
+     * Crée les lignes de billets manquantes pour une commande. Idempotent.
+     *
+     * @return int Nombre de billets créés
+     */
+    public function createMissingTicketRows(Order $order): int
+    {
+        $missing = max(0, $order->quantity - $order->tickets()->count());
+
+        for ($i = 0; $i < $missing; $i++) {
+            Ticket::create([
+                'order_id' => $order->id,
+                'ticket_type_id' => $order->ticket_type_id,
+                'code' => $this->generateUniqueCode(),
+                'status' => 'valid',
+            ]);
+        }
+
+        return $missing;
+    }
+
+    /**
+     * Génère le QR et le PDF d'un billet s'ils n'existent pas encore (en base ET
+     * sur le disque). Coûteux : à n'appeler que hors transaction.
+     */
+    public function ensureAssets(Ticket $ticket): Ticket
+    {
+        if (! $ticket->qr_path || ! Storage::disk('public')->exists($ticket->qr_path)) {
+            $this->generateQrCode($ticket);
+        }
+
+        if (! $ticket->pdf_path || ! Storage::disk('public')->exists($ticket->pdf_path)) {
+            $this->generatePdf($ticket);
+        }
+
+        return $ticket;
+    }
+
+    public function buildAssetsForOrder(Order $order): void
+    {
+        $order->load('tickets');
+
+        foreach ($order->tickets as $ticket) {
+            try {
+                $this->ensureAssets($ticket);
+            } catch (Throwable $e) {
+                Log::error("Fabrication du billet {$ticket->code} impossible", [
+                    'order' => $order->order_ref,
+                    'exception' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Chaîne complète et synchrone. Réservée aux commandes artisan et au job.
+     * À ne PLUS appeler depuis un contrôleur.
+     */
+    public function generateTicketsForOrder(Order $order): void
+    {
+        $this->createMissingTicketRows($order);
+        $this->buildAssetsForOrder($order);
+        $this->sendTicketsEmail($order->fresh());
+    }
+
+    public function generateMissingTicketsForOrder(Order $order): void
+    {
+        $this->generateTicketsForOrder($order);
+    }
+
+    /**
+     * Réparation « sûre » depuis le back-office : lignes créées immédiatement,
+     * fichiers délégués à la file d'attente.
+     */
+    public function repairMissingTicketsForOrder(Order $order): bool
+    {
+        try {
+            DB::transaction(function () use ($order): void {
+                $lockedOrder = Order::whereKey($order->getKey())->lockForUpdate()->firstOrFail();
+                $this->createMissingTicketRows($lockedOrder);
+            });
+
+            GenerateOrderTickets::dispatch($order->id);
+
+            return true;
+        } catch (Throwable $e) {
+            Log::error("Génération automatique des billets impossible pour la commande {$order->order_ref}", [
+                'exception' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    public function sendTicketsEmail(Order $order): bool
+    {
+        $order->load('tickets', 'event', 'ticketType');
+
+        $incomplete = $order->tickets->contains(
+            fn (Ticket $ticket) => ! $ticket->pdf_path || ! Storage::disk('public')->exists($ticket->pdf_path)
+        );
+
+        if ($order->tickets->isEmpty() || $incomplete) {
+            Log::warning("Email non envoyé : billets incomplets pour {$order->order_ref}");
+
+            return false;
+        }
+
+        try {
+            Mail::to($order->buyer_email)->queue(new TicketMail($order));
+
+            return true;
+        } catch (Throwable $e) {
+            Log::error("Envoi des billets par email impossible pour la commande {$order->order_ref}", [
+                'exception' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    protected function generateUniqueCode(): string
+    {
+        do {
+            $code = strtoupper(Str::random(8)).'-'.strtoupper(Str::random(8)).'-'.strtoupper(Str::random(8));
+        } while (Ticket::where('code', $code)->exists());
+
+        return $code;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Fabrication du QR et de l'affiche
+    |--------------------------------------------------------------------------
+    */
+
+    protected function generateQrCode(Ticket $ticket): void
+    {
+        $path = "qrcodes/{$ticket->code}.png";
+
+        // QR noir sur blanc : c'est le contraste le plus sûr pour un scan à
+        // l'entrée, de nuit, avec un téléphone d'entrée de gamme. La couleur de
+        // la catégorie s'exprime partout ailleurs sur le billet.
+        $qr = QrCode::format('png')
+            ->size(560)
+            ->margin(1)
+            ->color(11, 11, 15)
+            ->backgroundColor(255, 255, 255)
+            ->generate($ticket->code);
+
+        Storage::disk('public')->put($path, $qr);
+        $ticket->update(['qr_path' => $path]);
+    }
+
+    protected function generatePdf(Ticket $ticket): void
+    {
+        $ticket->load('order.event', 'ticketType');
+
+        $order = $ticket->order;
+        $accent = $ticket->ticketType->color ?: $this->defaultColor;
+
+        // Position du billet dans la commande : « 02 / 04 » sur l'affiche.
+        $index = $order->tickets()->where('id', '<=', $ticket->id)->count();
+
+        $pdf = Pdf::loadView('tickets.pdf', [
+            'ticket' => $ticket,
+            'order' => $order,
+            'event' => $order->event,
+
+            // Le QR est injecté en base64 : plus de chemin absolu à résoudre,
+            // donc plus de dépendance au « chroot » dompdf ni aux antislashes
+            // Windows.
+            'qrBase64' => base64_encode(Storage::disk('public')->get($ticket->qr_path)),
+            'poster' => $this->posterData($order->event),
+
+            'index' => $index,
+            'total' => (int) $order->quantity,
+
+            // Palette dérivée de la couleur de la catégorie.
+            'accent' => $this->readableOnDark($accent),
+            'accentRaw' => $accent,
+            'accentInk' => $this->contrastText($accent),
+        ])->setOptions([
+            // Ce dossier DOIT exister et être accessible en écriture, sinon
+            // dompdf ré-analyse les polices DejaVu à chaque rendu.
+            'fontDir' => $this->fontDirectory(),
+            'fontCache' => $this->fontDirectory(),
+            // Désactivé par défaut par barryvdh : sans lui, chaque billet
+            // embarquait les polices DejaVu entières (~1,1 Mo par PDF).
+            'isFontSubsettingEnabled' => true,
+            'isRemoteEnabled' => false,
+            'defaultFont' => 'DejaVu Sans',
+            'dpi' => 96,
+        ], true);
+
+        $path = "tickets/{$ticket->code}.pdf";
+        Storage::disk('public')->put($path, $pdf->output());
+        $ticket->update(['pdf_path' => $path]);
+    }
+
+    /**
+     * Prépare l'affiche de l'événement pour le bandeau du billet.
+     *
+     * L'image est redimensionnée une seule fois puis mise en cache : envoyer un
+     * JPEG de 4 Mo à dompdf multiplierait le temps de rendu par dix pour un
+     * résultat identique à l'écran comme à l'impression.
+     *
+     * Renvoie null si l'événement n'a pas d'affiche — le gabarit bascule alors
+     * sur un bandeau typographique.
+     */
+    protected function posterData(?Event $event): ?array
+    {
+        $path = $event?->image_path;
+
+        if (! $path || ! Storage::disk('public')->exists($path)) {
+            return null;
+        }
+
+        try {
+            $cacheKey = 'posters/ticket-'.md5($path.'|'.Storage::disk('public')->lastModified($path)).'.jpg';
+
+            if (! Storage::disk('public')->exists($cacheKey)) {
+                $resized = $this->resizeToWidth(Storage::disk('public')->get($path), 900);
+
+                if ($resized === null) {
+                    return null;
+                }
+
+                Storage::disk('public')->put($cacheKey, $resized);
+            }
+
+            return [
+                'data' => base64_encode(Storage::disk('public')->get($cacheKey)),
+                'mime' => 'image/jpeg',
+            ];
+        } catch (Throwable $e) {
+            Log::warning("Affiche illisible pour l'événement {$event->id}", ['exception' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
+    /**
+     * Redimensionne via GD si l'extension est disponible. Sans GD, on renvoie
+     * l'original tant qu'il reste raisonnable, et null au-delà : mieux vaut un
+     * billet sans affiche qu'un rendu qui n'aboutit jamais.
+     */
+    protected function resizeToWidth(string $bytes, int $targetWidth): ?string
+    {
+        if (! function_exists('imagecreatefromstring')) {
+            return strlen($bytes) <= 800_000 ? $bytes : null;
+        }
+
+        $source = @imagecreatefromstring($bytes);
+
+        if ($source === false) {
+            return null;
+        }
+
+        $width = imagesx($source);
+        $height = imagesy($source);
+
+        if ($width <= $targetWidth) {
+            $canvas = $source;
+        } else {
+            $targetHeight = (int) round($height * $targetWidth / $width);
+            $canvas = imagecreatetruecolor($targetWidth, $targetHeight);
+            imagecopyresampled($canvas, $source, 0, 0, 0, 0, $targetWidth, $targetHeight, $width, $height);
+            imagedestroy($source);
+        }
+
+        ob_start();
+        imagejpeg($canvas, null, 82);
+        $out = ob_get_clean();
+        imagedestroy($canvas);
+
+        return $out ?: null;
+    }
+
+    protected function fontDirectory(): string
+    {
+        $dir = storage_path('fonts');
+
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+
+        return $dir;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Couleurs
+    |--------------------------------------------------------------------------
+    */
+
+    /**
+     * Le billet est sur fond très sombre. Une catégorie configurée en bleu nuit
+     * ou en bordeaux y serait illisible : on éclaircit la couleur jusqu'à ce
+     * qu'elle ressorte, sans changer sa teinte.
+     */
+    protected function readableOnDark(string $hex): string
+    {
+        $color = $hex;
+        $guard = 0;
+
+        while ($this->luminance($color) < 0.42 && $guard++ < 12) {
+            $color = $this->lighten($color, 0.12);
+        }
+
+        return $color;
+    }
+
+    /** Texte à poser SUR la couleur d'accent : noir ou blanc selon sa clarté. */
+    protected function contrastText(string $hex): string
+    {
+        return $this->luminance($hex) > 0.55 ? '#0B0B0F' : '#FFFFFF';
+    }
+
+    protected function luminance(string $hex): float
+    {
+        [$r, $g, $b] = $this->hexToRgb($hex);
+
+        return (0.2126 * $r + 0.7152 * $g + 0.0722 * $b) / 255;
+    }
+
+    protected function lighten(string $hex, float $percent): string
+    {
+        [$r, $g, $b] = $this->hexToRgb($hex);
+
+        $r = (int) min(255, $r + (255 - $r) * $percent);
+        $g = (int) min(255, $g + (255 - $g) * $percent);
+        $b = (int) min(255, $b + (255 - $b) * $percent);
+
+        return sprintf('#%02X%02X%02X', $r, $g, $b);
+    }
+
+    protected function darken(string $hex, float $percent): string
+    {
+        [$r, $g, $b] = $this->hexToRgb($hex);
+
+        $r = (int) max(0, $r * (1 - $percent));
+        $g = (int) max(0, $g * (1 - $percent));
+        $b = (int) max(0, $b * (1 - $percent));
+
+        return sprintf('#%02X%02X%02X', $r, $g, $b);
+    }
+
+    protected function hexToRgb(string $hex): array
+    {
+        $hex = ltrim($hex, '#');
+
+        if (strlen($hex) !== 6) {
+            $hex = 'F5573B';
+        }
+
+        return array_map('hexdec', str_split($hex, 2));
+    }
+}

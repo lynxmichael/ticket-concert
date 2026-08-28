@@ -1,0 +1,39 @@
+# --- Secrets ---
+# Ne jamais committer les fichiers .env réels : ils contiennent APP_KEY, les identifiants base
+# de données, les clés CinetPay, les identifiants SMTP, etc. Seuls les .env.example sont suivis.
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# --- Backend (Laravel) ---
+backend/vendor/
+backend/node_modules/
+backend/storage/*.key
+backend/storage/app/**
+!backend/storage/app/.gitkeep
+!backend/storage/app/public/.gitkeep
+backend/storage/framework/cache/data/**
+backend/storage/framework/sessions/**
+backend/storage/framework/testing/**
+backend/storage/framework/views/**
+!backend/storage/framework/**/.gitkeep
+backend/storage/logs/*.log
+backend/bootstrap/cache/*.php
+!backend/bootstrap/cache/.gitkeep
+
+# --- Frontend ---
+frontend/node_modules/
+frontend/dist/
+
+# --- Outils / éditeurs ---
+.DS_Store
+.idea/
+.vscode/
+*.log
