@@ -1,33 +1,40 @@
 <!DOCTYPE html>
 {{--
-    Billet-affiche, format A4 portrait.
+    Billet premium, format A4 portrait.
 
-    Contraintes dompdf respectées volontairement — c'est ce qui fait la
-    différence entre un rendu en 0,4 s et un rendu en 30 s :
-      · aucun dégradé (dompdf les rastérise pixel par pixel) ;
-      · aucune ressource distante, aucune police web : tout est embarqué ;
-      · mise en page en tableaux, la seule que dompdf calcule sans surprise ;
-      · l'affiche de l'événement arrive déjà redimensionnée à 900 px de large.
+    Les partis pris qui font l'effet « document officiel » plutôt que « page web
+    imprimée » — et qui tiennent tous dans les limites de dompdf :
+
+    · Cadre gravé. Un filet d'un pixel en retrait des bords : c'est la convention
+      visuelle du titre de transport et du certificat depuis un siècle.
+
+    · Bande holographique. dompdf rastérise les dégradés pixel par pixel, ce qui
+      coûte des secondes. Ici, 34 cellules de tableau en aplats de clarté
+      décroissante donnent le même effet de reflet métallique pour un coût nul.
+
+    · Typographie à empattements. DejaVu Serif est livrée avec dompdf : aucune
+      police à embarquer, et un titre qui cesse instantanément de ressembler à
+      une interface.
+
+    · Microtexte de sécurité. Le code du billet répété en 4 px se lit comme un
+      filet gris à l'œil nu et devient lisible à la loupe. C'est ce détail qui
+      distingue un billet d'une capture d'écran imprimée.
+
+    · Papier chaud pour la souche (#F3F0E9) plutôt qu'un gris froid.
 
     Variables fournies par TicketService::generatePdf() :
       $ticket $order $event $qrBase64 $poster $index $total
-      $accent (éclairci pour rester lisible sur fond noir)
-      $accentRaw (couleur brute de la catégorie) $accentInk (noir ou blanc)
+      $accent $accentRaw $accentInk $foil $monogram $serial
 --}}
 <html lang="fr">
 <head>
     <meta charset="utf-8">
     @php
-        // Barres décoratives dérivées du code du billet : chaque billet a donc
-        // sa propre signature visuelle, sans rien calculer d'aléatoire.
-        $seed = preg_replace('/[^A-Z0-9]/', '', $ticket->code);
-        $bars = [];
-        for ($i = 0, $n = strlen($seed); $i < $n; $i++) {
-            $bars[] = (ord($seed[$i]) % 3) + 1;
-        }
         $eventDate = $event->event_date;
         $headline = $event->artist ?: $event->title;
         $subline = $event->artist ? $event->title : null;
+        // Le microtexte doit remplir la largeur : on répète jusqu'à saturation.
+        $micro = trim(str_repeat($ticket->code.' · ', 9), ' ·');
     @endphp
     <style>
         @page { margin: 0; size: 210mm 297mm; }
@@ -35,139 +42,182 @@
         html, body {
             margin: 0;
             padding: 0;
-            background-color: #0B0B0F;
-            color: #FFFFFF;
+            background-color: #08080B;
+            color: #F3F0E9;
             font-family: "DejaVu Sans", sans-serif;
         }
 
-        .rail { height: 9px; background-color: {{ $accent }}; font-size: 0; line-height: 0; }
+        /* ---------- Bande holographique ---------- */
+        .foil { width: 100%; border-collapse: collapse; }
+        .foil td { height: 11px; font-size: 0; line-height: 0; }
 
-        .pad { padding: 0 44px; }
+        /* ---------- Cadre gravé ---------- */
+        .plate {
+            margin: 16px;
+            border: 1px solid #2A2A33;
+            padding: 26px 30px 22px 30px;
+        }
 
         /* ---------- Entête ---------- */
-        .top { width: 100%; border-collapse: collapse; margin-top: 26px; }
-        .top td { vertical-align: middle; }
-        .kicker {
-            font-size: 8.5px;
-            letter-spacing: 4px;
-            text-transform: uppercase;
-            color: #7A7A88;
-        }
-        .brand {
-            margin-top: 5px;
-            font-size: 13px;
+        .head { width: 100%; border-collapse: collapse; }
+        .head td { vertical-align: middle; }
+
+        .seal {
+            width: 52px;
+            height: 52px;
+            border: 2px solid {{ $accent }};
+            border-radius: 999px;
+            text-align: center;
+            line-height: 48px;
+            font-family: "DejaVu Serif", serif;
+            font-size: 19px;
             font-weight: bold;
-            letter-spacing: 1px;
-            text-transform: uppercase;
-            color: #FFFFFF;
-        }
-        .counter {
-            text-align: right;
-            font-size: 34px;
-            font-weight: bold;
-            letter-spacing: -1px;
             color: {{ $accent }};
         }
-        .counter span { font-size: 13px; color: #55555F; letter-spacing: 1px; }
+        .seal-cap {
+            margin-top: 6px;
+            font-size: 7px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #55555F;
+        }
 
-        /* ---------- Bandeau affiche ---------- */
+        .admit {
+            text-align: right;
+            font-family: "DejaVu Serif", serif;
+            font-size: 15px;
+            letter-spacing: 5px;
+            text-transform: uppercase;
+            color: #F3F0E9;
+        }
+        .serial {
+            margin-top: 7px;
+            text-align: right;
+            font-family: "DejaVu Sans Mono", monospace;
+            font-size: 9px;
+            letter-spacing: 1px;
+            color: #6C6C7A;
+        }
+
+        /* ---------- Filet à losange ---------- */
+        .rule { width: 100%; border-collapse: collapse; margin: 22px 0 0 0; }
+        .rule td { height: 1px; background-color: #2A2A33; font-size: 0; line-height: 0; }
+        .rule td.gem {
+            width: 34px;
+            height: auto;
+            background-color: transparent;
+            text-align: center;
+            font-size: 8px;
+            line-height: 8px;
+            color: {{ $accent }};
+        }
+
+        /* ---------- Bandeau ---------- */
         .hero {
             margin-top: 22px;
-            height: 252px;
-            border-radius: 14px;
+            height: 236px;
             @if ($poster)
                 background-image: url('data:{{ $poster['mime'] }};base64,{{ $poster['data'] }}');
                 background-size: cover;
                 background-position: center center;
+                border: 1px solid #2A2A33;
             @else
-                background-color: {{ $accentRaw }};
+                border: 1px solid #1C1C24;
+                background-color: #0C0C11;
             @endif
         }
-        .hero-inner { padding: 22px 26px; height: 208px; }
-        .hero-mark {
-            font-size: 74px;
+        .hero-pad { padding: 26px 28px; }
+        .hero-eyebrow {
+            font-size: 8px;
+            letter-spacing: 5px;
+            text-transform: uppercase;
+            color: {{ $accent }};
+        }
+        .hero-name {
+            margin-top: 14px;
+            font-family: "DejaVu Serif", serif;
+            font-size: 52px;
+            font-weight: bold;
+            line-height: 1.04;
+            letter-spacing: -1px;
+            color: #F3F0E9;
+        }
+        .ghost {
+            margin-top: 10px;
+            text-align: right;
+            font-family: "DejaVu Serif", serif;
+            font-size: 62px;
             font-weight: bold;
             line-height: 1;
-            letter-spacing: -3px;
-            text-transform: uppercase;
-            color: {{ $accentInk }};
-            opacity: 0.92;
-        }
-        .hero-sub {
-            margin-top: 10px;
-            font-size: 11px;
-            letter-spacing: 6px;
-            text-transform: uppercase;
-            color: {{ $accentInk }};
+            color: #16161D;
         }
 
+        /* ---------- Titre ---------- */
         .pill {
             display: inline-block;
             background-color: {{ $accent }};
             color: {{ $accentInk }};
-            font-size: 10px;
-            font-weight: bold;
-            letter-spacing: 3px;
-            text-transform: uppercase;
-            padding: 7px 18px;
-            border-radius: 999px;
-        }
-
-        /* ---------- Titre ---------- */
-        .title-block { margin-top: 24px; }
-        .headline {
-            margin: 12px 0 0 0;
-            font-size: 46px;
-            font-weight: bold;
-            line-height: 1.02;
-            letter-spacing: -1.5px;
-            text-transform: uppercase;
-            color: #FFFFFF;
-        }
-        .subline {
-            margin: 9px 0 0 0;
-            font-size: 14px;
-            letter-spacing: 1px;
-            color: {{ $accent }};
-        }
-
-        .divider {
-            margin-top: 20px;
-            border-top: 1px solid #23232C;
-            font-size: 0;
-            line-height: 0;
-        }
-
-        /* ---------- Informations ---------- */
-        .grid { width: 100%; border-collapse: collapse; margin-top: 18px; }
-        .grid td { width: 50%; padding: 14px 0 14px 0; vertical-align: top; }
-        .grid td.right { padding-left: 26px; border-left: 1px solid #23232C; }
-        .label {
             font-size: 8px;
             font-weight: bold;
             letter-spacing: 3px;
+            text-transform: uppercase;
+            padding: 6px 16px;
+            border-radius: 999px;
+        }
+        .headline {
+            margin: 14px 0 0 0;
+            font-family: "DejaVu Serif", serif;
+            font-size: 38px;
+            font-weight: bold;
+            line-height: 1.06;
+            letter-spacing: -0.8px;
+            color: #F3F0E9;
+        }
+        .subline {
+            margin: 8px 0 0 0;
+            font-size: 12px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: {{ $accent }};
+        }
+
+        /* ---------- Informations ---------- */
+        .grid { width: 100%; border-collapse: collapse; margin-top: 6px; }
+        .grid td { width: 50%; padding: 16px 0; vertical-align: top; }
+        .grid td.right { padding-left: 28px; border-left: 1px solid #1C1C24; }
+        .grid tr.second td { border-top: 1px solid #1C1C24; }
+        .label {
+            font-size: 7.5px;
+            font-weight: bold;
+            letter-spacing: 3.5px;
             text-transform: uppercase;
             color: #6C6C7A;
         }
         .value {
-            margin-top: 6px;
+            margin-top: 7px;
+            font-family: "DejaVu Serif", serif;
             font-size: 16px;
             font-weight: bold;
-            color: #FFFFFF;
+            color: #F3F0E9;
         }
-        .value small { display: block; margin-top: 3px; font-size: 11px; font-weight: normal; color: #9A9AA8; }
+        .value small {
+            display: block;
+            margin-top: 4px;
+            font-family: "DejaVu Sans", sans-serif;
+            font-size: 10px;
+            font-weight: normal;
+            letter-spacing: 0.3px;
+            color: #8B8B99;
+        }
 
-        /* ---------- Bandeau défilant ---------- */
-        .marquee {
-            margin-top: 20px;
-            background-color: {{ $accent }};
-            color: {{ $accentInk }};
-            font-size: 8px;
-            font-weight: bold;
-            letter-spacing: 4px;
-            text-transform: uppercase;
-            padding: 8px 14px;
-            border-radius: 6px;
+        /* ---------- Microtexte de sécurité ---------- */
+        .micro {
+            margin-top: 14px;
+            font-family: "DejaVu Sans Mono", monospace;
+            font-size: 4px;
+            letter-spacing: 0.6px;
+            line-height: 7px;
+            color: #33333D;
             overflow: hidden;
             white-space: nowrap;
         }
@@ -175,131 +225,164 @@
         /* ---------- Souche détachable ---------- */
         .stub {
             position: relative;
-            margin-top: 24px;
-            background-color: #F6F6F4;
-            color: #0B0B0F;
-            border-radius: 18px;
-            padding: 26px 28px 22px 28px;
+            margin-top: 16px;
+            background-color: #F3F0E9;
+            color: #08080B;
+            padding: 24px 26px 20px 26px;
         }
         .notch {
             position: absolute;
-            top: 44px;
-            width: 26px;
-            height: 26px;
+            top: 40px;
+            width: 24px;
+            height: 24px;
             border-radius: 999px;
-            background-color: #0B0B0F;
+            background-color: #08080B;
         }
-        .notch-l { left: -13px; }
-        .notch-r { right: -13px; }
+        .notch-l { left: -12px; }
+        .notch-r { right: -12px; }
 
         .perf {
-            border-top: 2px dashed #C9C9C4;
-            margin: 0 0 22px 0;
+            border-top: 1px dashed #B9B3A4;
+            margin-bottom: 20px;
             font-size: 0;
             line-height: 0;
         }
 
         .stub-table { width: 100%; border-collapse: collapse; }
-        .stub-table td { vertical-align: middle; }
+        .stub-table td { vertical-align: top; }
+
         .stub-label {
-            font-size: 8px;
+            font-size: 7.5px;
             font-weight: bold;
-            letter-spacing: 3px;
+            letter-spacing: 3.5px;
             text-transform: uppercase;
-            color: #78786F;
+            color: #8A8271;
         }
         .code {
             margin-top: 7px;
             font-family: "DejaVu Sans Mono", monospace;
-            font-size: 17px;
+            font-size: 15px;
             font-weight: bold;
-            letter-spacing: 0.5px;
-            color: #0B0B0F;
+            letter-spacing: 0.4px;
+            color: #08080B;
         }
         .price {
-            margin-top: 16px;
-            font-size: 26px;
+            margin-top: 18px;
+            font-family: "DejaVu Serif", serif;
+            font-size: 30px;
             font-weight: bold;
             letter-spacing: -0.5px;
-            color: #0B0B0F;
+            color: #08080B;
         }
-        .price span { font-size: 12px; font-weight: normal; color: #78786F; }
-        .ref { margin-top: 12px; font-size: 10px; color: #78786F; }
+        .price span {
+            font-family: "DejaVu Sans", sans-serif;
+            font-size: 11px;
+            font-weight: normal;
+            letter-spacing: 2px;
+            color: #8A8271;
+        }
+        .ref { margin-top: 14px; font-size: 9.5px; line-height: 1.6; color: #6F6858; }
 
-        .qr-cell { width: 188px; text-align: right; }
+        .qr-cell { width: 176px; text-align: center; }
         .qr-card {
             background-color: #FFFFFF;
-            border: 3px solid {{ $accentRaw }};
-            border-radius: 14px;
-            padding: 10px;
-            width: 158px;
+            border: 1px solid #08080B;
+            padding: 9px;
+            width: 148px;
         }
-        .qr-card img { width: 158px; height: 158px; display: block; }
+        .qr-card img { width: 148px; height: 148px; display: block; }
         .qr-hint {
-            margin-top: 9px;
-            font-size: 8px;
+            margin-top: 8px;
+            font-size: 7.5px;
             font-weight: bold;
-            letter-spacing: 2px;
+            letter-spacing: 2.5px;
             text-transform: uppercase;
-            color: #78786F;
-            text-align: center;
+            color: #8A8271;
         }
-
-        /* ---------- Barres ---------- */
-        .bars { width: 100%; border-collapse: collapse; margin-top: 20px; height: 30px; }
-        .bars td { height: 30px; font-size: 0; line-height: 0; }
 
         /* ---------- Pied ---------- */
         .foot {
-            margin-top: 18px;
-            padding-bottom: 26px;
-            font-size: 8.5px;
-            line-height: 1.6;
-            letter-spacing: 0.6px;
-            color: #5E5E6B;
+            margin-top: 16px;
+            font-size: 8px;
+            line-height: 1.65;
+            letter-spacing: 0.4px;
+            color: #55555F;
         }
-        .foot strong { color: #9A9AA8; }
+        .foot strong {
+            display: block;
+            margin-bottom: 4px;
+            font-size: 8px;
+            letter-spacing: 2.5px;
+            text-transform: uppercase;
+            color: #8B8B99;
+        }
     </style>
 </head>
 <body>
 
-<div class="rail">&nbsp;</div>
+{{-- Bande holographique : aplats successifs, aucun dégradé --}}
+<table class="foil">
+    <tr>
+        @foreach ($foil as $step)
+            <td style="background-color: {{ $step }};">&nbsp;</td>
+        @endforeach
+    </tr>
+</table>
 
-<div class="pad">
+<div class="plate">
 
-    {{-- Entête : nature du document + rang du billet dans la commande --}}
-    <table class="top">
+    {{-- Entête : sceau, nature du document, numéro de série --}}
+    <table class="head">
         <tr>
-            <td>
-                <div class="kicker">Billet officiel · Admission une personne</div>
-                <div class="brand">{{ config('app.name') }}</div>
+            <td style="width: 60px;">
+                <div class="seal">{{ $monogram }}</div>
             </td>
-            <td class="counter">
-                {{ str_pad((string) $index, 2, '0', STR_PAD_LEFT) }}<span> / {{ str_pad((string) $total, 2, '0', STR_PAD_LEFT) }}</span>
+            <td style="padding-left: 16px;">
+                <div class="label">{{ config('app.name') }}</div>
+                <div class="seal-cap">Billetterie officielle · Émission certifiée</div>
+            </td>
+            <td>
+                <div class="admit">Admit one</div>
+                <div class="serial">{{ $serial }}</div>
             </td>
         </tr>
     </table>
 
-    {{-- Bandeau : l'affiche de l'événement, ou un pavé typographique --}}
+    <table class="rule">
+        <tr>
+            <td>&nbsp;</td>
+            <td class="gem">&#9670;</td>
+            <td>&nbsp;</td>
+        </tr>
+    </table>
+
+    {{-- Bandeau : affiche de l'événement, ou composition typographique --}}
     <div class="hero">
         @unless ($poster)
-            <div class="hero-inner">
-                <div class="hero-mark">{{ Str::limit(Str::upper($headline), 22, '') }}</div>
-                <div class="hero-sub">{{ $eventDate->translatedFormat('d.m.Y') }} · {{ Str::upper(Str::limit($event->venue, 26)) }}</div>
+            <div class="hero-pad">
+                <div class="hero-eyebrow">{{ $eventDate->translatedFormat('d F Y') }} · {{ $event->venue }}</div>
+                <div class="hero-name">{{ Str::limit($headline, 34, '') }}</div>
+                <div class="ghost">{{ str_pad((string) $index, 2, '0', STR_PAD_LEFT) }}/{{ str_pad((string) $total, 2, '0', STR_PAD_LEFT) }}</div>
             </div>
         @endunless
     </div>
 
     {{-- Titre --}}
-    <div class="title-block">
+    <div style="margin-top: 22px;">
         <span class="pill">{{ $ticket->ticketType->name }}</span>
         <p class="headline">{{ $headline }}</p>
         @if ($subline)
-            <p class="subline">{{ $subline }}</p>
+            <p class="subline">{{ Str::limit($subline, 52) }}</p>
         @endif
     </div>
 
-    <div class="divider">&nbsp;</div>
+    <table class="rule">
+        <tr>
+            <td>&nbsp;</td>
+            <td class="gem">&#9670;</td>
+            <td>&nbsp;</td>
+        </tr>
+    </table>
 
     {{-- Informations pratiques --}}
     <table class="grid">
@@ -308,18 +391,18 @@
                 <div class="label">Date</div>
                 <div class="value">
                     {{ $eventDate->translatedFormat('l d F Y') }}
-                    <small>Ouverture des portes 1 h avant</small>
+                    <small>Ouverture des portes une heure avant</small>
                 </div>
             </td>
             <td class="right">
                 <div class="label">Heure</div>
                 <div class="value">
                     {{ $eventDate->translatedFormat('H\hi') }}
-                    <small>Heure locale — {{ config('app.timezone') }}</small>
+                    <small>Heure locale · {{ config('app.timezone') }}</small>
                 </div>
             </td>
         </tr>
-        <tr>
+        <tr class="second">
             <td>
                 <div class="label">Lieu</div>
                 <div class="value">
@@ -337,9 +420,8 @@
         </tr>
     </table>
 
-    <div class="marquee">
-        Non remboursable · Non échangeable · Une seule entrée · Billet officiel · Non remboursable · Non échangeable · Une seule entrée
-    </div>
+    {{-- Microtexte : filet gris à l'œil nu, lisible à la loupe --}}
+    <div class="micro">{{ $micro }}</div>
 
     {{-- Souche détachable --}}
     <div class="stub">
@@ -359,6 +441,7 @@
 
                     <div class="ref">
                         Commande {{ $order->order_ref }}<br>
+                        Billet {{ str_pad((string) $index, 2, '0', STR_PAD_LEFT) }} sur {{ str_pad((string) $total, 2, '0', STR_PAD_LEFT) }}<br>
                         Émis le {{ $ticket->created_at->translatedFormat('d/m/Y à H\hi') }}
                     </div>
                 </td>
@@ -372,26 +455,23 @@
         </table>
     </div>
 
-    {{-- Signature visuelle dérivée du code --}}
-    <table class="bars">
-        <tr>
-            @foreach ($bars as $i => $w)
-                <td style="width: {{ $w * 4 }}px; background-color: {{ $i % 2 === 0 ? '#FFFFFF' : 'transparent' }};">&nbsp;</td>
-                <td style="width: 4px; background-color: {{ $i % 5 === 0 ? $accent : 'transparent' }};">&nbsp;</td>
-            @endforeach
-            <td>&nbsp;</td>
-        </tr>
-    </table>
-
     <div class="foot">
-        <strong>CE BILLET EST PERSONNEL ET NE PEUT ÊTRE UTILISÉ QU'UNE SEULE FOIS.</strong>
-        Le QR code est vérifié à l'entrée ; toute reproduction, capture d'écran partagée ou revente
-        rend le billet invalide dès le premier scan. Conservez ce document jusqu'à la fin de
-        l'événement. En cas de perte, le code ci-dessus suffit à retrouver votre place auprès de
-        l'organisateur.
+        <strong>Conditions d'admission</strong>
+        Ce billet est personnel et ne donne droit qu'à une seule entrée. Le QR code est vérifié au
+        contrôle ; toute reproduction, capture partagée ou revente le rend invalide dès le premier
+        scan. Conservez ce document jusqu'à la fin de l'événement : en cas de perte, le code
+        ci-dessus suffit à retrouver votre place auprès de l'organisateur.
     </div>
 
 </div>
+
+<table class="foil">
+    <tr>
+        @foreach (array_reverse($foil) as $step)
+            <td style="background-color: {{ $step }};">&nbsp;</td>
+        @endforeach
+    </tr>
+</table>
 
 </body>
 </html>

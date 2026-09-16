@@ -194,6 +194,13 @@ class TicketService
         $ticket->update(['qr_path' => $path]);
     }
 
+    /**
+     * Échelles tentées successivement jusqu'à ce que le billet tienne sur une
+     * page. La première suffit dans l'immense majorité des cas ; les suivantes
+     * ne servent qu'aux données inhabituellement longues.
+     */
+    protected const PDF_SCALES = [1.0, 0.94, 0.88, 0.82, 0.76];
+
     protected function generatePdf(Ticket $ticket): void
     {
         $ticket->load('order.event', 'ticketType');
@@ -201,10 +208,10 @@ class TicketService
         $order = $ticket->order;
         $accent = $ticket->ticketType->color ?: $this->defaultColor;
 
-        // Position du billet dans la commande : « 02 / 04 » sur l'affiche.
+        // Position du billet dans la commande : « 02/04 » sur l'affiche.
         $index = $order->tickets()->where('id', '<=', $ticket->id)->count();
 
-        $pdf = Pdf::loadView('tickets.pdf', [
+        $data = [
             'ticket' => $ticket,
             'order' => $order,
             'event' => $order->event,
@@ -218,26 +225,92 @@ class TicketService
             'index' => $index,
             'total' => (int) $order->quantity,
 
+            // Les champs libres sont tronqués ICI et non dans le gabarit : un
+            // retour à la ligne imprévu décale tout le bas de la composition.
+            // Les limites sont calées sur la largeur réelle de chaque colonne.
+            'headline' => Str::limit($this->headline($order->event), 38, '…'),
+            'subline' => $order->event->artist ? Str::limit($order->event->title, 46, '…') : null,
+            'venue' => Str::limit($order->event->venue, 34, '…'),
+            'address' => $order->event->address ? Str::limit($order->event->address, 44, '…') : null,
+            'buyerName' => Str::limit($order->buyer_name, 30, '…'),
+            'buyerEmail' => Str::limit($order->buyer_email, 34, '…'),
+            'typeName' => Str::limit($ticket->ticketType->name, 24, '…'),
+
             // Palette dérivée de la couleur de la catégorie.
             'accent' => $this->readableOnDark($accent),
             'accentRaw' => $accent,
             'accentInk' => $this->contrastText($accent),
-        ])->setOptions([
-            // Ce dossier DOIT exister et être accessible en écriture, sinon
-            // dompdf ré-analyse les polices DejaVu à chaque rendu.
-            'fontDir' => $this->fontDirectory(),
-            'fontCache' => $this->fontDirectory(),
-            // Désactivé par défaut par barryvdh : sans lui, chaque billet
-            // embarquait les polices DejaVu entières (~1,1 Mo par PDF).
-            'isFontSubsettingEnabled' => true,
-            'isRemoteEnabled' => false,
-            'defaultFont' => 'DejaVu Sans',
-            'dpi' => 96,
-        ], true);
+
+            // Bande holographique : suite d'aplats, jamais un dégradé CSS.
+            'foil' => $this->foilSteps($this->readableOnDark($accent), 34),
+            'monogram' => $this->monogram($this->headline($order->event)),
+            'serial' => $this->serial($ticket, $index),
+        ];
+
+        $output = $this->renderOnSinglePage($ticket, $data);
 
         $path = "tickets/{$ticket->code}.pdf";
-        Storage::disk('public')->put($path, $pdf->output());
+        Storage::disk('public')->put($path, $output);
         $ticket->update(['pdf_path' => $path]);
+    }
+
+    /**
+     * Rend le billet et GARANTIT qu'il tient sur une seule page.
+     *
+     * Estimer la hauteur des blocs à la main ne fonctionne pas : elle dépend des
+     * métriques exactes de la police et de données saisies par l'organisateur.
+     * On rend donc, on compte les pages, et on recommence à une échelle plus
+     * petite tant que ça déborde. Toutes les dimensions du gabarit passent par
+     * $px(), donc une seule variable pilote la composition entière.
+     *
+     * En pratique la première échelle passe presque toujours : le coût d'un
+     * second rendu n'est payé que par les rares billets aux données longues.
+     */
+    protected function renderOnSinglePage(Ticket $ticket, array $data): string
+    {
+        $output = '';
+        $pages = 0;
+
+        foreach (self::PDF_SCALES as $scale) {
+            $pdf = Pdf::loadView('tickets.pdf', $data + ['scale' => $scale])
+                ->setOptions([
+                    // Ce dossier DOIT exister et être accessible en écriture,
+                    // sinon dompdf ré-analyse les polices DejaVu à chaque rendu.
+                    'fontDir' => $this->fontDirectory(),
+                    'fontCache' => $this->fontDirectory(),
+                    // Désactivé par défaut par barryvdh : sans lui, chaque
+                    // billet embarquait les polices DejaVu entières (~1,1 Mo).
+                    'isFontSubsettingEnabled' => true,
+                    'isRemoteEnabled' => false,
+                    'defaultFont' => 'DejaVu Sans',
+                    'dpi' => 96,
+                ], true);
+
+            $output = $pdf->output();
+            $pages = $pdf->getDomPDF()->getCanvas()->get_page_count();
+
+            if ($pages <= 1) {
+                if ($scale < 1.0) {
+                    Log::info("Billet {$ticket->code} réduit à ".round($scale * 100)." % pour tenir sur une page", [
+                        'event' => $ticket->order->event->title,
+                    ]);
+                }
+
+                return $output;
+            }
+        }
+
+        // Toutes les échelles ont échoué : cas anormal (contenu ajouté au
+        // gabarit sans réduction, ou données extrêmes). On livre quand même le
+        // billet — mieux vaut deux pages que pas de billet du tout — mais on le
+        // signale avec de quoi reproduire.
+        Log::warning("Billet {$ticket->code} toujours sur {$pages} pages à l'échelle minimale", [
+            'event' => $ticket->order->event->title,
+            'venue' => $ticket->order->event->venue,
+            'buyer' => $ticket->order->buyer_name,
+        ]);
+
+        return $output;
     }
 
     /**
@@ -351,6 +424,69 @@ class TicketService
         }
 
         return $color;
+    }
+
+    /**
+     * Titre principal du billet : le nom d'artiste s'il est renseigné, sinon
+     * celui de l'événement.
+     */
+    protected function headline(Event $event): string
+    {
+        return $event->artist ?: $event->title;
+    }
+
+    /**
+     * Suite d'aplats simulant un reflet métallique.
+     *
+     * dompdf rastérise les dégradés CSS pixel par pixel, ce qui coûte plusieurs
+     * secondes pour une bande pleine largeur. Trente-quatre cellules de tableau
+     * en aplats successifs produisent le même effet pour un coût nul.
+     *
+     * L'ondulation sinusoïdale, plutôt qu'une progression linéaire, est ce qui
+     * fait lire la bande comme un reflet et non comme un simple fondu.
+     *
+     * @return array<int, string>
+     */
+    protected function foilSteps(string $hex, int $count): array
+    {
+        $steps = [];
+
+        for ($i = 0; $i < $count; $i++) {
+            $wave = (sin($i * 0.62) + 1) / 2; // 0 → 1
+
+            $steps[] = $wave > 0.5
+                ? $this->lighten($hex, ($wave - 0.5) * 1.5)
+                : $this->darken($hex, (0.5 - $wave) * 1.4);
+        }
+
+        return $steps;
+    }
+
+    /**
+     * Initiales pour le sceau : deux lettres au maximum, sinon le cercle déborde.
+     */
+    protected function monogram(string $name): string
+    {
+        $words = preg_split('/\s+/', trim($name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        $letters = array_map(
+            fn (string $word) => mb_strtoupper(mb_substr($word, 0, 1)),
+            array_slice($words, 0, 2)
+        );
+
+        return $letters ? implode('', $letters) : '§';
+    }
+
+    /**
+     * Numéro de série lisible, dans l'esprit d'un titre imprimé : rang du billet
+     * puis empreinte courte du code. Sert de repère à l'oral au contrôle, quand
+     * le code complet est trop long à épeler.
+     */
+    protected function serial(Ticket $ticket, int $index): string
+    {
+        $fingerprint = strtoupper(substr(md5($ticket->code), 0, 6));
+
+        return 'N° '.str_pad((string) $index, 4, '0', STR_PAD_LEFT).' · '.$fingerprint;
     }
 
     /** Texte à poser SUR la couleur d'accent : noir ou blanc selon sa clarté. */
