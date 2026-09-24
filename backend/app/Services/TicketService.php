@@ -176,22 +176,51 @@ class TicketService
     |--------------------------------------------------------------------------
     */
 
+    /**
+     * QR au format SVG et non PNG.
+     *
+     * Trois gains d'un coup : le tracé reste net à n'importe quelle taille
+     * d'impression (un PNG de 560 px devient flou agrandi), le fichier pèse
+     * quelques kilo-octets au lieu de quelques dizaines, et surtout le backend
+     * SVG de BaconQrCode ne réclame PAS l'extension Imagick — que le rendu PNG
+     * exigeait, et qui manque sur beaucoup d'installations Windows.
+     *
+     * Noir sur blanc, volontairement : c'est le contraste le plus fiable pour
+     * un scan de nuit avec un téléphone d'entrée de gamme. La couleur de la
+     * catégorie s'exprime partout ailleurs sur le billet, y compris dans le
+     * cadre qui entoure le QR.
+     */
     protected function generateQrCode(Ticket $ticket): void
     {
-        $path = "qrcodes/{$ticket->code}.png";
+        $path = "qrcodes/{$ticket->code}.svg";
 
-        // QR noir sur blanc : c'est le contraste le plus sûr pour un scan à
-        // l'entrée, de nuit, avec un téléphone d'entrée de gamme. La couleur de
-        // la catégorie s'exprime partout ailleurs sur le billet.
-        $qr = QrCode::format('png')
-            ->size(560)
+        $qr = QrCode::format('svg')
+            ->size(320)
             ->margin(1)
-            ->color(11, 11, 15)
+            ->errorCorrection('M')
+            ->color(11, 13, 18)
             ->backgroundColor(255, 255, 255)
             ->generate($ticket->code);
 
-        Storage::disk('public')->put($path, $qr);
+        Storage::disk('public')->put($path, (string) $qr);
         $ticket->update(['qr_path' => $path]);
+    }
+
+    /**
+     * Source du QR prête à poser dans le gabarit.
+     *
+     * Les billets générés avant le passage au SVG ont un .png : on détecte
+     * l'extension plutôt que de la supposer, sinon leur régénération casserait.
+     */
+    protected function qrSource(Ticket $ticket): string
+    {
+        $bytes = Storage::disk('public')->get($ticket->qr_path);
+
+        $mime = str_ends_with(strtolower($ticket->qr_path), '.svg')
+            ? 'image/svg+xml'
+            : 'image/png';
+
+        return 'data:'.$mime.';base64,'.base64_encode($bytes);
     }
 
     /**
@@ -214,13 +243,16 @@ class TicketService
         $data = [
             'ticket' => $ticket,
             'order' => $order,
-            'event' => $order->event,
 
             // Le QR est injecté en base64 : plus de chemin absolu à résoudre,
             // donc plus de dépendance au « chroot » dompdf ni aux antislashes
             // Windows.
-            'qrBase64' => base64_encode(Storage::disk('public')->get($ticket->qr_path)),
+            'qrSrc' => $this->qrSource($ticket),
             'poster' => $this->posterData($order->event),
+
+            // Format du billet, piloté par config/ticket.php.
+            'pageWidth' => (int) config('ticket.page.width', 105),
+            'pageHeight' => (int) config('ticket.page.height', 182),
 
             'index' => $index,
             'total' => (int) $order->quantity,
@@ -228,22 +260,23 @@ class TicketService
             // Les champs libres sont tronqués ICI et non dans le gabarit : un
             // retour à la ligne imprévu décale tout le bas de la composition.
             // Les limites sont calées sur la largeur réelle de chaque colonne.
-            'headline' => Str::limit($this->headline($order->event), 38, '…'),
-            'subline' => $order->event->artist ? Str::limit($order->event->title, 46, '…') : null,
-            'venue' => Str::limit($order->event->venue, 34, '…'),
-            'address' => $order->event->address ? Str::limit($order->event->address, 44, '…') : null,
-            'buyerName' => Str::limit($order->buyer_name, 30, '…'),
-            'buyerEmail' => Str::limit($order->buyer_email, 34, '…'),
-            'typeName' => Str::limit($ticket->ticketType->name, 24, '…'),
+            'headline' => Str::limit($this->headline($order->event), 22, '…'),
+            'subline' => Str::limit($order->event->artist ? $order->event->title : $order->event->description, 54, '…'),
+            'venue' => Str::limit($order->event->venue, 30, '…'),
+            'dateLabel' => $order->event->event_date->translatedFormat('d F Y'),
+            'timeLabel' => $order->event->event_date->translatedFormat('H\hi').' · portes 1 h avant',
+            'buyerName' => Str::limit($order->buyer_name, 22, '…'),
+            'typeName' => Str::limit($ticket->ticketType->name, 16, '…'),
 
-            // Palette dérivée de la couleur de la catégorie.
+            // Couleur d'accent dérivée de la catégorie, éclaircie si besoin
+            // pour rester lisible sur le fond sombre.
             'accent' => $this->readableOnDark($accent),
-            'accentRaw' => $accent,
-            'accentInk' => $this->contrastText($accent),
 
-            // Bande holographique : suite d'aplats, jamais un dégradé CSS.
-            'foil' => $this->foilSteps($this->readableOnDark($accent), 34),
-            'monogram' => $this->monogram($this->headline($order->event)),
+            // Bande métallisée : suite d'aplats, jamais un dégradé CSS.
+            'foil' => $this->foilSteps($this->readableOnDark($accent), 26),
+
+            // Filigrane : la catégorie en très grand derrière le titre.
+            'ghost' => Str::limit(Str::upper($ticket->ticketType->name), 8, ''),
             'serial' => $this->serial($ticket, $index),
         ];
 
@@ -462,20 +495,6 @@ class TicketService
         return $steps;
     }
 
-    /**
-     * Initiales pour le sceau : deux lettres au maximum, sinon le cercle déborde.
-     */
-    protected function monogram(string $name): string
-    {
-        $words = preg_split('/\s+/', trim($name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
-
-        $letters = array_map(
-            fn (string $word) => mb_strtoupper(mb_substr($word, 0, 1)),
-            array_slice($words, 0, 2)
-        );
-
-        return $letters ? implode('', $letters) : '§';
-    }
 
     /**
      * Numéro de série lisible, dans l'esprit d'un titre imprimé : rang du billet
@@ -489,11 +508,6 @@ class TicketService
         return 'N° '.str_pad((string) $index, 4, '0', STR_PAD_LEFT).' · '.$fingerprint;
     }
 
-    /** Texte à poser SUR la couleur d'accent : noir ou blanc selon sa clarté. */
-    protected function contrastText(string $hex): string
-    {
-        return $this->luminance($hex) > 0.55 ? '#0B0B0F' : '#FFFFFF';
-    }
 
     protected function luminance(string $hex): float
     {
