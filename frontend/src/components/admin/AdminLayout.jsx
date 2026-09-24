@@ -5,7 +5,7 @@ import { formatMoney } from '../../services/format'
 const roleLabels = {
   superadmin: 'Super administrateur',
   artist: 'Artiste',
-  staff: 'Contrôle à l\u2019entrée',
+  staff: 'Agent de contrôle',
 }
 
 export default function AdminLayout() {
@@ -17,25 +17,33 @@ export default function AdminLayout() {
     navigate('/admin/login')
   }
 
+  const isAgent = user?.role === 'staff'
+
   // Le superadmin encaisse les commissions : il a donc lui aussi un
   // portefeuille, et l'entrée de menu qui va avec.
   const hasWallet = isArtist || isSuperAdmin
 
-  const links = [
-    { to: '/admin', label: 'Tableau de bord', end: true },
-    ...(isSuperAdmin
-      ? [
-          { to: '/admin/artistes', label: 'Artistes' },
-          { to: '/admin/retraits', label: 'Retraits' },
-        ]
-      : []),
-    ...(hasWallet
-      ? [{ to: '/admin/portefeuille', label: isSuperAdmin ? 'Portefeuille plateforme' : 'Mon portefeuille' }]
-      : []),
-    { to: '/admin/events', label: 'Événements' },
-    { to: '/admin/orders', label: 'Commandes' },
-    { to: '/admin/scanner', label: 'Scanner (check-in)' },
-  ]
+  // Un agent de contrôle ne voit que le scanner. Ce n'est pas qu'une question
+  // d'affichage : les routes correspondantes lui sont fermées côté serveur.
+  // Le menu reflète simplement ce qu'il peut réellement atteindre.
+  const links = isAgent
+    ? [{ to: '/admin/scanner', label: 'Scanner (check-in)' }]
+    : [
+        { to: '/admin', label: 'Tableau de bord', end: true },
+        ...(isSuperAdmin
+          ? [
+              { to: '/admin/artistes', label: 'Artistes' },
+              { to: '/admin/retraits', label: 'Retraits' },
+            ]
+          : []),
+        ...(hasWallet
+          ? [{ to: '/admin/portefeuille', label: isSuperAdmin ? 'Portefeuille plateforme' : 'Mon portefeuille' }]
+          : []),
+        { to: '/admin/events', label: 'Événements' },
+        { to: '/admin/orders', label: 'Commandes' },
+        ...(isArtist ? [{ to: '/admin/agents', label: 'Agents de contrôle' }] : []),
+        { to: '/admin/scanner', label: 'Scanner (check-in)' },
+      ]
 
   return (
     <div className="min-h-screen bg-neutral-50 lg:flex">
@@ -46,6 +54,12 @@ export default function AdminLayout() {
             {user?.display_name || user?.name}
           </p>
           <p className="text-xs text-neutral-400">{roleLabels[user?.role] || user?.role}</p>
+
+          {isAgent && user?.works_for && (
+            <p className="mt-2 rounded-lg bg-neutral-100 px-3 py-2 text-xs text-neutral-600">
+              Contrôle pour <span className="font-medium">{user.works_for}</span>
+            </p>
+          )}
 
           {hasWallet && user?.wallet && (
             <div className="mt-3 rounded-xl bg-ink px-3 py-2">

@@ -68,16 +68,31 @@
             border: {{ $px(2) }} solid {{ $accent }};
             border-radius: 999px;
         }
-        /* Filigrane : placé AVANT le titre dans le DOM pour passer dessous. */
+        /* Filigrane.
+           L'ordre dans le DOM ne suffit PAS à le faire passer dessous : en CSS,
+           un élément positionné se dessine APRÈS le contenu du flux normal.
+           Sans z-index explicite, le filigrane recouvrait les lignes LIEU et
+           DATE et les rendait illisibles. D'où le couple .deco (z-index 1) /
+           .layer (z-index 2) ci-dessous.
+
+           `nowrap` est l'autre moitié du correctif : une catégorie un peu
+           longue passait à la ligne, et le filigrane s'étalait alors sur toute
+           la hauteur du bloc d'informations. */
+        .deco { z-index: 1; }
+        .layer { position: relative; z-index: 2; }
+
         .ghost {
             position: absolute;
-            top: {{ $px(196) }};
-            left: {{ $px(16) }};
-            font-size: {{ $px(74) }};
+            top: {{ $px(138) }};
+            left: {{ $px(14) }};
+            font-size: {{ $px(62) }};
             font-weight: bold;
             letter-spacing: {{ $px(-2) }};
             text-transform: uppercase;
-            color: #161A22;
+            white-space: nowrap;
+            /* Volontairement très proche du fond : même si un moteur ignorait
+               le z-index, le texte resterait lisible par-dessus. */
+            color: #12151C;
         }
 
         /* ---------- Badge catégorie ---------- */
@@ -250,10 +265,12 @@
 
     {{-- Décor : sans affiche, le disque et l'anneau occupent le coin haut --}}
     @unless ($poster)
-        <div class="disc">&nbsp;</div>
-        <div class="ring">&nbsp;</div>
+        <div class="disc deco">&nbsp;</div>
+        <div class="ring deco">&nbsp;</div>
     @endunless
-    <div class="ghost">{{ $ghost }}</div>
+    <div class="ghost deco">{{ $ghost }}</div>
+
+    <div class="layer">
 
     <span class="badge">{{ $typeName }}</span>
 
@@ -321,6 +338,8 @@
         Billet {{ $counter }} · {{ $order->order_ref }}
         <span class="right">{{ $serial }}</span>
     </div>
+
+    </div>{{-- .layer --}}
 
 </div>
 

@@ -275,8 +275,10 @@ class TicketService
             // Bande métallisée : suite d'aplats, jamais un dégradé CSS.
             'foil' => $this->foilSteps($this->readableOnDark($accent), 26),
 
-            // Filigrane : la catégorie en très grand derrière le titre.
-            'ghost' => Str::limit(Str::upper($ticket->ticketType->name), 8, ''),
+            // Filigrane : la catégorie en très grand derrière le titre. Un seul
+            // mot, six caractères au plus — « Grand public » devenait « GRAND PU »
+            // sur deux lignes, qui recouvraient tout le bloc d'informations.
+            'ghost' => Str::limit(Str::upper(Str::before(trim($ticket->ticketType->name), ' ')), 6, ''),
             'serial' => $this->serial($ticket, $index),
         ];
 

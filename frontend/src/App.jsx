@@ -1,7 +1,8 @@
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import Navbar from './components/Navbar.jsx'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
 import AdminLayout from './components/admin/AdminLayout.jsx'
+import { useAuth } from './context/AuthContext.jsx'
 
 import Home from './pages/public/Home.jsx'
 import EventDetail from './pages/public/EventDetail.jsx'
@@ -15,6 +16,7 @@ import EventForm from './pages/admin/EventForm.jsx'
 import Orders from './pages/admin/Orders.jsx'
 import Scanner from './pages/admin/Scanner.jsx'
 import Wallet from './pages/admin/Wallet.jsx'
+import Agents from './pages/admin/Agents.jsx'
 
 import Artists from './pages/superadmin/Artists.jsx'
 import ArtistDetail from './pages/superadmin/ArtistDetail.jsx'
@@ -27,6 +29,21 @@ function PublicLayout({ children }) {
       {children}
     </>
   )
+}
+
+/**
+ * Le tableau de bord appelle /admin/dashboard, route fermée au rôle `staff`.
+ * Un agent qui atterrit sur /admin verrait donc une page en erreur : on
+ * l'envoie directement là où il a effectivement quelque chose à faire.
+ */
+function AdminHome() {
+  const { user } = useAuth()
+
+  if (user?.role === 'staff') {
+    return <Navigate to="/admin/scanner" replace />
+  }
+
+  return <Dashboard />
 }
 
 export default function App() {
@@ -48,11 +65,35 @@ export default function App() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Dashboard />} />
-        <Route path="events" element={<Events />} />
-        <Route path="events/:id" element={<EventForm />} />
-        <Route path="orders" element={<Orders />} />
+        <Route index element={<AdminHome />} />
+
+        {/* Le scanner est la seule page commune à tous les rôles. */}
         <Route path="scanner" element={<Scanner />} />
+
+        <Route
+          path="events"
+          element={
+            <ProtectedRoute roles={['artist', 'superadmin']}>
+              <Events />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="events/:id"
+          element={
+            <ProtectedRoute roles={['artist', 'superadmin']}>
+              <EventForm />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="orders"
+          element={
+            <ProtectedRoute roles={['artist', 'superadmin']}>
+              <Orders />
+            </ProtectedRoute>
+          }
+        />
 
         {/*
           Portefeuille : artiste (sa part sur les ventes) et superadmin
@@ -63,6 +104,16 @@ export default function App() {
           element={
             <ProtectedRoute roles={['artist', 'superadmin']}>
               <Wallet />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Chaque artiste crée et gère ses propres agents de contrôle. */}
+        <Route
+          path="agents"
+          element={
+            <ProtectedRoute roles={['artist']}>
+              <Agents />
             </ProtectedRoute>
           }
         />

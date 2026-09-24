@@ -108,6 +108,12 @@ class AuthController extends Controller
             $data['commission_rate'] = (int) $user->commission_rate;
         }
 
+        // Un agent de contrôle doit voir pour qui il travaille : c'est son seul
+        // repère quand il ouvre l'application, puisqu'il n'a accès à rien d'autre.
+        if ($user->isStaff()) {
+            $data['works_for'] = $user->manager?->displayName();
+        }
+
         if ($user->isArtist() || $user->isSuperAdmin()) {
             $wallet = $user->walletOrCreate();
 

@@ -40,14 +40,24 @@ class CheckinController extends Controller
 
             $user = $request->user();
 
-            // Un artiste ne peut valider que les billets de ses propres événements.
-            if (! $user->isSuperAdmin() && ! $user->isStaff()) {
-                if ($ticket->order->event->user_id !== $user->id) {
-                    return response()->json([
-                        'status' => 'invalid',
-                        'message' => "Ce billet appartient à l'événement d'un autre artiste.",
-                    ], 403);
-                }
+            // Cloisonnement du contrôle à l'entrée.
+            //
+            // La version précédente exemptait le rôle `staff` de toute
+            // vérification : n'importe quel agent pouvait donc scanner — et
+            // consommer — les billets de n'importe quel artiste de la
+            // plateforme. Le périmètre est désormais résolu par
+            // User::artistScopeId() :
+            //   superadmin → null, aucune restriction
+            //   artiste    → ses propres événements
+            //   agent      → les événements de l'artiste qui l'a créé
+            //   agent sans rattachement → 0, donc aucun événement
+            $scopeId = $user->artistScopeId();
+
+            if ($scopeId !== null && $ticket->order->event->user_id !== $scopeId) {
+                return response()->json([
+                    'status' => 'invalid',
+                    'message' => "Ce billet appartient à l'événement d'un autre artiste.",
+                ], 403);
             }
 
             $payload = [

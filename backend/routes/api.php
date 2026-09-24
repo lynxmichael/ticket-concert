@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\Admin\DashboardController;
 use App\Http\Controllers\Api\Admin\EventController as AdminEventController;
 use App\Http\Controllers\Api\Admin\OrderController as AdminOrderController;
 use App\Http\Controllers\Api\Admin\TicketTypeController;
+use App\Http\Controllers\Api\Artist\AgentController;
 use App\Http\Controllers\Api\Artist\WalletController;
 use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\Public\EventController;
@@ -50,7 +51,7 @@ Route::get('/tickets/{code}/pdf', [TicketController::class, 'downloadPdf'])
 
 /*
 |--------------------------------------------------------------------------
-| Authentification back-office (superadmin, artiste, staff)
+| Authentification back-office
 |--------------------------------------------------------------------------
 */
 Route::post('/admin/login', [AuthController::class, 'login'])
@@ -58,19 +59,36 @@ Route::post('/admin/login', [AuthController::class, 'login'])
 
 /*
 |--------------------------------------------------------------------------
-| Back-office commun — superadmin + artiste + staff
+| Socle commun — TOUS les comptes connectés, agents de contrôle compris
 |--------------------------------------------------------------------------
-| ATTENTION : toutes les routes ci-dessous utilisent {event:id} et
-| {ticketType:id}. Le modèle Event résout par défaut ses routes via le slug
-| (pratique pour les URL publiques), ce qui provoquait un 404 systématique
-| ici puisque le back-office travaille avec des identifiants numériques —
-| d'où l'impossibilité de modifier un événement ou d'ajouter une catégorie.
+| C'est volontairement minuscule : son profil, et le scan à l'entrée.
+| Un agent de contrôle n'a accès à RIEN d'autre sur cette API.
 */
 Route::middleware(['auth:sanctum', 'active'])->prefix('admin')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
     Route::put('/me', [AuthController::class, 'updateProfile']);
 
+    // Le périmètre est vérifié dans le contrôleur : un agent ne peut valider
+    // que les billets des événements de l'artiste qui l'a créé.
+    Route::post('/checkin', [CheckinController::class, 'checkin'])
+        ->middleware('throttle:120,1');
+});
+
+/*
+|--------------------------------------------------------------------------
+| Gestion — artiste et superadmin uniquement
+|--------------------------------------------------------------------------
+| Le rôle `staff` est exclu ici, et c'est ce qui garantit qu'un agent ne voit
+| ni le chiffre d'affaires, ni les commandes, ni les montants. Le masquage
+| côté React ne serait qu'un rideau : la porte est fermée côté serveur.
+|
+| ATTENTION : toutes ces routes utilisent {event:id} et {ticketType:id}. Le
+| modèle Event résout par défaut ses routes via le slug (pratique pour les URL
+| publiques), ce qui provoquait un 404 systématique ici puisque le back-office
+| travaille avec des identifiants numériques.
+*/
+Route::middleware(['auth:sanctum', 'active', 'role:artist,superadmin'])->prefix('admin')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'stats']);
 
     // Événements — un artiste ne voit et ne modifie que les siens.
@@ -89,16 +107,27 @@ Route::middleware(['auth:sanctum', 'active'])->prefix('admin')->group(function (
 
     Route::get('/orders', [AdminOrderController::class, 'index']);
     Route::get('/orders/{order:id}', [AdminOrderController::class, 'show']);
+});
 
-    Route::post('/checkin', [CheckinController::class, 'checkin'])
-        ->middleware('throttle:120,1');
+/*
+|--------------------------------------------------------------------------
+| Agents de contrôle — l'artiste gère les siens
+|--------------------------------------------------------------------------
+| Réservé au rôle artiste : le superadmin administre les comptes depuis
+| l'espace Artistes, et un agent n'a évidemment pas à créer d'autres agents.
+*/
+Route::middleware(['auth:sanctum', 'active', 'role:artist'])->prefix('admin/agents')->group(function () {
+    Route::get('/', [AgentController::class, 'index']);
+    Route::post('/', [AgentController::class, 'store'])->middleware('throttle:10,1');
+    Route::put('/{agent:id}', [AgentController::class, 'update']);
+    Route::delete('/{agent:id}', [AgentController::class, 'destroy']);
 });
 
 /*
 |--------------------------------------------------------------------------
 | Portefeuille personnel — artiste ET compte plateforme (superadmin)
 |--------------------------------------------------------------------------
-| Le superadmin encaisse les commissions : il lui faut donc le même écran de
+| Le superadmin encaisse les commissions : il lui faut le même écran de
 | portefeuille et les mêmes moyens de retrait que les artistes. Le contrôleur
 | distingue les deux cas via WalletService::isPlatformAccount().
 */
